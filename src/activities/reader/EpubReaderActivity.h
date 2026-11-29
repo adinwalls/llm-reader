@@ -221,6 +221,22 @@ class EpubReaderActivity final : public ReaderActivity {
   bool launchKOReaderSync();
   unsigned long confirmLongPressThreshold() const;
   void toggleAutoPageTurn(uint8_t selectedPageTurnOption);
+  // Read aloud: prepared chapter audio is played and the page follows the voice.
+  // readAloudSpine/Page name the page the voice was last matched to, so a manual
+  // turn or a new chapter is noticed and spoken from the page now shown.
+  static constexpr unsigned long READ_ALOUD_MIN_PAGE_MS = 1500;
+  static constexpr unsigned long READ_ALOUD_SILENT_PAGE_MS = 3000;
+  static constexpr uint8_t READ_ALOUD_MAX_SILENT_PAGES = 5;
+  bool readAloudActive = false;
+  bool readAloudSpeaking = false;
+  int readAloudSpine = -1;
+  int readAloudPage = -1;
+  uint8_t readAloudSilentPages = 0;
+  unsigned long readAloudSilentSince = 0UL;
+  void toggleReadAloud();
+  void stopReadAloud();
+  // Returns true when it consumed this loop pass.
+  bool tickReadAloud();
   void loadCachedBookmarks();
   void addBookmark();
   void updateBookmarkFlag();
@@ -277,6 +293,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void onReturnFromEndOfBook() override;
 
   bool skipLoopDelay() override;
+  bool preventAutoSleep() override { return readAloudActive; }
 
   ScreenshotInfo getScreenshotInfo() const override;
   CrossPointPosition getCurrentPosition() const;

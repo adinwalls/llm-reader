@@ -20,6 +20,7 @@
 #include "ReaderFontSizes.h"
 #include "ReaderLineSpacing.h"
 #include "activities/settings/SettingsActivity.h"
+#include "audio/ReadAloudPlayer.h"
 #include "components/UITheme.h"
 #include "util/DictionaryRegistry.h"
 #include "util/SlideSwitch.h"
@@ -225,6 +226,9 @@ inline std::vector<ShortPowerButtonOption> shortPowerButtonOptions() {
     options.push_back({StrId::STR_BOOKMARK_OPTION, CrossPointSettings::PWR_BOOKMARK});
     options.push_back({StrId::STR_KOSYNC, CrossPointSettings::PWR_SYNC});
     options.push_back({StrId::STR_READER_MENU, CrossPointSettings::PWR_READER_MENU});
+  }
+  if (readaloud::supported()) {
+    options.push_back({StrId::STR_READ_ALOUD, CrossPointSettings::PWR_READ_ALOUD});
   }
   return options;
 }

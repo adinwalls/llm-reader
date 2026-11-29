@@ -179,6 +179,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     PWR_SYNC = 8,
     PWR_READER_MENU = 9,
     PWR_FRONTLIGHT = 10,
+    PWR_READ_ALOUD = 11,
     SHORT_PWRBTN_COUNT
   };
 
@@ -303,6 +304,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t textAntiAliasing = 1;
   // Short power button click behaviour
   uint8_t shortPwrBtn = IGNORE;
+  // Read-aloud speaker volume, 0-100; changed with the volume keys while speaking.
+  uint8_t readAloudVolume = 60;
   // Power double click (see hasPowerDoubleClick()); Ignore disables the
   // single-click delay.
   uint8_t doublePwrBtn = defaultDoublePwrBtn();

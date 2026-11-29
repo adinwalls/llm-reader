@@ -27,6 +27,7 @@
 
 #include "../../util/BookmarkFile.h"
 #include "BookFontSystem.h"
+#include "audio/ReadAloudPlayer.h"
 #include "BookmarkEntry.h"
 #include "ChapterBuildGate.h"
 #include "ClipSelectionActivity.h"
@@ -239,6 +240,7 @@ ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& 
 }  // namespace
 
 EpubReaderActivity::~EpubReaderActivity() {
+  stopReadAloud();
   ImageBlock::setExtractor(nullptr, nullptr);
   // ActivityManager destroys activities with its RenderLock already held;
   // taking another here self-deadlocks (renderingMutex is non-recursive).
@@ -904,6 +906,12 @@ void EpubReaderActivity::loop() {
       break;
   }
 
+  if (mappedInput.readAloudShortcut() && readaloud::supported()) {
+    toggleReadAloud();
+    return;
+  }
+  if (readAloudActive && tickReadAloud()) return;
+
   if (automaticPageTurnActive) {
     const bool touchStopsAutoTurn = ReaderUtils::isTouchMenuGesture(renderer, mappedInput);
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
@@ -1341,6 +1349,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       openDictionaryWordSelect();
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::READ_ALOUD: {
+      toggleReadAloud();
+      break;
+    }
     case EpubReaderMenuActivity::MenuAction::DISPLAY_QR: {
       if (section && section->currentPage >= 0 && section->currentPage < section->pageCount) {
         std::string fullText = section->getTextFromSectionFile();
@@ -1518,12 +1530,121 @@ void EpubReaderActivity::applyOrientation(const uint8_t orientation) {
   section.reset();
 }
 
+void EpubReaderActivity::toggleReadAloud() {
+  if (readAloudActive) {
+    stopReadAloud();
+    requestUpdate();
+    return;
+  }
+  if (!epub || isAtEndOfBook() || !readaloud::bookHasAudio(epub->getPath())) {
+    clippingMessage = StrId::STR_READ_ALOUD_NO_AUDIO;
+    showClippingMessage = true;
+    clippingMessageTime = millis();
+    requestUpdate();
+    return;
+  }
+  automaticPageTurnActive = false;
+  readaloud::setVolume(SETTINGS.readAloudVolume);
+  readAloudActive = true;
+  readAloudSpeaking = false;
+  readAloudSpine = -1;
+  readAloudPage = -1;
+  readAloudSilentPages = 0;
+  requestUpdate();
+}
+
+void EpubReaderActivity::stopReadAloud() {
+  if (!readAloudActive) return;
+  readAloudActive = false;
+  readaloud::shutdown();
+}
+
+bool EpubReaderActivity::tickReadAloud() {
+  if (!epub || isAtEndOfBook() || currentSpineIndex >= epub->getSpineItemsCount()) {
+    stopReadAloud();
+    requestUpdate();
+    return false;
+  }
+
+  // The volume keys double as page-turn keys; while speaking they set the volume.
+  const bool volumeUp = mappedInput.wasReleased(MappedInputManager::Button::Up);
+  const bool volumeDown = mappedInput.wasReleased(MappedInputManager::Button::Down);
+  if (volumeUp || volumeDown) {
+    const int volume = std::clamp(static_cast<int>(SETTINGS.readAloudVolume) +
+                                      (volumeUp ? readaloud::VOLUME_STEP : -readaloud::VOLUME_STEP),
+                                  0, 100);
+    SETTINGS.readAloudVolume = static_cast<uint8_t>(volume);
+    readaloud::setVolume(SETTINGS.readAloudVolume);
+    SETTINGS.saveToFile();
+    return true;
+  }
+  if (mappedInput.isPressed(MappedInputManager::Button::Up) ||
+      mappedInput.isPressed(MappedInputManager::Button::Down)) {
+    return true;
+  }
+
+  // The voice can only be matched to a page that has finished rendering.
+  if (!section || RenderLock::peek() || section->currentPage < 0 || section->currentPage >= section->pageCount) {
+    return false;
+  }
+  const int page = section->currentPage;
+
+  auto advance = [this] {
+    const bool succeeded = pageTurn(true);
+    notePageTurn(true, succeeded);
+    requestUpdate();
+    return succeeded;
+  };
+
+  if (currentSpineIndex != readAloudSpine || page != readAloudPage) {
+    // First start, a manual turn, or a new chapter: speak from the page now shown.
+    readAloudSpine = currentSpineIndex;
+    readAloudPage = page;
+    const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(page));
+    readAloudSpeaking = offset.has_value() && readaloud::start(epub->getPath(), currentSpineIndex, *offset);
+    readAloudSilentSince = millis();
+    if (readAloudSpeaking) readAloudSilentPages = 0;
+    return false;
+  }
+
+  const bool lastPage = page + 1 >= section->pageCount;
+  if (readAloudSpeaking) {
+    const auto nextStart =
+        lastPage ? std::nullopt : section->getVisibleTextOffsetForPage(static_cast<uint16_t>(page + 1));
+    if (nextStart.has_value()) {
+      // Each page stays up long enough to be seen, even when it holds no spoken text.
+      if (readaloud::textOffset() < *nextStart || (millis() - lastPageTurnTime) < READ_ALOUD_MIN_PAGE_MS) {
+        return false;
+      }
+      if (advance() && section) readAloudPage = section->currentPage;
+      return true;
+    }
+    if (readaloud::playing() || section->isBuilding()) return false;
+    // The chapter's audio has finished on its last page.
+    advance();
+    return true;
+  }
+
+  // No speech for this page (an image-only chapter, or audio that was never
+  // prepared): move on after a pause, but stop rather than leaf through a book
+  // that has no more audio.
+  if ((millis() - readAloudSilentSince) < READ_ALOUD_SILENT_PAGE_MS || section->isBuilding()) return false;
+  if (++readAloudSilentPages > READ_ALOUD_MAX_SILENT_PAGES) {
+    stopReadAloud();
+    requestUpdate();
+    return false;
+  }
+  advance();
+  return true;
+}
+
 void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption) {
   if (selectedPageTurnOption == 0 || selectedPageTurnOption >= std::size(PAGE_TURN_RATES)) {
     automaticPageTurnActive = false;
     return;
   }
 
+  stopReadAloud();
   lastPageTurnTime = millis();
   pageTurnDuration = (1UL * 60 * 1000) / PAGE_TURN_RATES[selectedPageTurnOption];
   automaticPageTurnActive = true;
@@ -2633,6 +2754,8 @@ void EpubReaderActivity::renderStatusBar() const {
     title = tr(STR_BT_LOW_MEMORY);
   } else if (note != bleturner::LinkNote::None) {
     title = note == bleturner::LinkNote::Connecting ? tr(STR_BT_CONNECTING) : tr(STR_BT_FAILED);
+  } else if (readAloudActive) {
+    title = tr(STR_READ_ALOUD_ACTIVE);
   } else if (automaticPageTurnActive) {
     title = tr(STR_AUTO_TURN_ENABLED) + std::to_string(60 * 1000 / pageTurnDuration);
     const uint8_t statusBarHeight = UITheme::getInstance().getStatusBarHeight();
@@ -3292,6 +3415,8 @@ std::string EpubReaderActivity::moreRowValue(int row) const {
       return (autoTurnOption == 0 || autoTurnOption >= static_cast<int>(std::size(PAGE_TURN_RATES)))
                  ? std::string(tr(STR_STATE_OFF))
                  : std::to_string(PAGE_TURN_RATES[autoTurnOption]);
+    case MA::READ_ALOUD:
+      return I18N.get(readAloudActive ? StrId::STR_STATE_ON : StrId::STR_STATE_OFF);
     default:
       return "";
   }
@@ -3498,6 +3623,7 @@ void EpubReaderActivity::restoreSavedPosition() {
 }
 
 void EpubReaderActivity::prepareForSleep() {
+  stopReadAloud();
   ReaderActivity::prepareForSleep();
   if (!epub || !KOREADER_STORE.getSyncOnSleep() || !KOREADER_STORE.hasCredentials()) return;
   // Sync On Sleep runs after this activity is gone, so hand over the position now.
