@@ -242,8 +242,7 @@ ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& 
 }  // namespace
 
 void EpubReaderActivity::onExit() {
-  // Before destruction, which runs with the render lock held: stopping waits
-  // for the audio task's last storage read.
+  // Stopping waits for the audio task's last storage read.
   stopReadAloud();
   ReaderActivity::onExit();
 }
@@ -1581,7 +1580,7 @@ void EpubReaderActivity::stopReadAloud() {
 
 bool EpubReaderActivity::tickReadAloud() {
   if (!readaloud::supported()) return false;
-  if (Audio.playing() && !readaloud::active()) {
+  if (readAloudSpeaking && Audio.playing() && !readaloud::active()) {
     // Music was started from its own screen and has the output now.
     stopReadAloud();
     requestUpdate();
@@ -1624,15 +1623,20 @@ bool EpubReaderActivity::tickReadAloud() {
     readAloudPage = page;
     const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(page));
     readAloudSpeaking = offset.has_value() && readaloud::start(epub->getPath(), currentSpineIndex, *offset);
+    readAloudRoute = Audio.route();
     readAloudSilentSince = millis();
-    if (readAloudSpeaking) readAloudSilentPages = 0;
     return false;
   }
 
   if (readAloudSpeaking && !readaloud::active()) {
-    // The output was changed or released from another screen: speak again
-    // from this page.
-    readAloudSpine = -1;
+    if (Audio.route() != readAloudRoute) {
+      // The output was switched from another screen: speak again from this page.
+      readAloudSpine = -1;
+    } else {
+      // Something else took the output and has finished with it.
+      stopReadAloud();
+      requestUpdate();
+    }
     return false;
   }
 
@@ -1658,6 +1662,9 @@ bool EpubReaderActivity::tickReadAloud() {
                                  : std::nullopt;
       const bool farBehind = afterNext.has_value() && spoken >= *afterNext;
       if (!farBehind && (millis() - lastPageTurnTime) < READ_ALOUD_MIN_PAGE_MS) return false;
+      // Only a voice that carried the page forward clears the silent-page
+      // count: a start that plays nothing must still run into the cap.
+      readAloudSilentPages = 0;
       if (advance() && section) readAloudPage = section->currentPage;
       return true;
     }

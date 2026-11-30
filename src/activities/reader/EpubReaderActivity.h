@@ -4,6 +4,7 @@
 #include <Epub/FootnoteEntry.h>
 #include <Epub/PageLink.h>
 #include <Epub/Section.h>
+#include <HalAudio.h>
 #include <HalMemory.h>
 
 #include <atomic>
@@ -232,6 +233,8 @@ class EpubReaderActivity final : public ReaderActivity {
   int readAloudSpine = -1;
   int readAloudPage = -1;
   uint8_t readAloudSilentPages = 0;
+  // Output the voice was started on; a change means speak again, not stop.
+  HalAudio::Route readAloudRoute = HalAudio::Route::Speaker;
   unsigned long readAloudSilentSince = 0UL;
   void toggleReadAloud();
   void stopReadAloud();

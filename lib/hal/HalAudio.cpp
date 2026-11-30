@@ -178,6 +178,8 @@ void handleReply(const char* line) {
 bool HalAudio::play(const Source source, void* context) {
   if (!source || !context) return false;
   stopPlayback();
+  // The previous owner has lost the output even if this start fails.
+  state.context = nullptr;
   if (!ensureAcquired()) return false;
   // Core 0, away from the Arduino loop on core 1, like the SDK AudioManager.
   if (!state.task && xTaskCreatePinnedToCore(playbackTask, "audio_out", TASK_STACK_BYTES, nullptr, TASK_PRIORITY,

@@ -6,6 +6,7 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "audio/AudioControl.h"
+#include "audio/MusicPlayer.h"
 #include "components/UITheme.h"
 
 namespace fui = freeink::ui;
@@ -53,7 +54,10 @@ void BluetoothAudioActivity::activateIndex(const int index) {
   nav.selected = index;
   app.clearTapFlash();
   if (index == ROW_USE_BLUETOOTH) {
-    // The route change takes the output from whatever is playing.
+    // The route change takes the output from whatever is playing. Music is
+    // stopped first so its own clean-up cannot power down the module that
+    // is about to be woken on the new route.
+    music::stop();
     audiocontrol::setBluetoothOutput(SETTINGS.audioBluetooth == 0);
     scanned = false;
     if (SETTINGS.audioBluetooth) {
