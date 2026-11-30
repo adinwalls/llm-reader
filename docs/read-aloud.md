@@ -29,7 +29,7 @@ python tools/readaloud/prepare.py "My Book.epub" --out /path/to/sdcard --voice e
   model and is enough to check page following on a device.
 
 The EPUB on the card must have the same file name as the one given to the tool.
-Plain audio takes about 115 MB per hour of speech.
+Uncompressed audio takes about 115 MB per hour of speech.
 
 ### What is written
 
@@ -52,10 +52,10 @@ codepoints of character data inside `<body>`, excluding `head`, `style`,
 - **Start or stop:** open the reader menu and choose **Read Aloud**, or assign
   **Read Aloud** to the power button under **Settings → Controls → Power button**
   (**Short click** or **Double click**).
-- **Volume:** the volume keys change the volume while the voice is speaking.
-  They turn pages again once it stops.
+- **Volume:** the volume keys change the volume while Read Aloud is on. They
+  turn pages again once you turn it off.
 - **Headphones:** the voice follows the output chosen under
-  **Settings → General → Audio Output**; see [Music and Bluetooth audio](audio.md).
+  **Settings → System → Audio Output**; see [Music and Bluetooth audio](audio.md).
 - **Following along:** the page turns when the voice reaches the next page.
   Turning a page yourself moves the voice to the page you turned to.
 - The status bar shows **Reading aloud** while it is on, and the device does not
@@ -65,7 +65,7 @@ Starting Read Aloud stops music, and starting music stops Read Aloud.
 
 Reading starts at the sentence that begins the current page, or the sentence
 running onto it. It stops at the end of the book, when the device sleeps, or
-after five pages in a row that have no prepared audio.
+after it has turned five pages in a row with no prepared audio.
 
 ## Checking a new build
 
@@ -78,7 +78,8 @@ Nothing below has been confirmed on hardware yet. In order:
 3. Watch a few page turns: the page should change about when the beep for the
    first sentence of the next page starts.
 4. Listen across a chapter change and during a page refresh for gaps or
-   stutter. Audio is read from the SD card while the reader also uses it.
+   stutter. Audio is read from the SD card while the reader also uses it, and
+   the output holds only about 100 ms of audio in reserve.
 
 ## Not done yet
 

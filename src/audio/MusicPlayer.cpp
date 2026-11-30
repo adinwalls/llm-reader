@@ -6,6 +6,7 @@
 
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <strings.h>
 
 #include <atomic>
@@ -13,11 +14,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <new>
 
 #include "AudioControl.h"
 #include "RateConverter.h"
-#include "ReadAloudPlayer.h"
 
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3
@@ -33,6 +32,10 @@ constexpr const char* TAG = "MUSIC";
 // always sees a whole frame and the header after it.
 constexpr size_t INPUT_BYTES = 8192;
 constexpr size_t REFILL_BELOW_BYTES = 2048;
+// Bytes one source call may pass over without finding a frame. A file with no
+// MP3 data is then walked in slices of silence, so a stop is never kept
+// waiting for the whole file.
+constexpr size_t MAX_SKIP_BYTES = 64 * 1024;
 
 // Everything one playback needs, about 20 KB in a single allocation that is
 // reused from track to track and freed by stop().
@@ -53,6 +56,9 @@ struct Decoder {
   size_t pendingCount = 0;
   size_t pendingPos = 0;
 };
+
+// Identifies the music player to HalAudio; the decoder itself is reallocated.
+char outputOwner;
 
 std::unique_ptr<Decoder> decoder;
 std::unique_ptr<char[]> names;  // MAX_TRACKS records of MAX_NAME_BYTES
@@ -86,12 +92,16 @@ void refill(Decoder& d) {
   d.inputLength += static_cast<size_t>(got);
 }
 
-// Decodes the next frame into d.pcm. Returns false at the end of the file.
-bool decodeFrame(Decoder& d) {
+enum class Decode : uint8_t { Frame, Searching, End };
+
+// Decodes the next frame into d.pcm. Returns Searching when MAX_SKIP_BYTES
+// went by without one, so the caller can return and be asked again.
+Decode decodeFrame(Decoder& d) {
+  size_t skipped = 0;
   for (;;) {
     if (d.inputLength - d.inputPos < REFILL_BELOW_BYTES && !d.fileEnded) refill(d);
     const size_t available = d.inputLength - d.inputPos;
-    if (available == 0) return false;
+    if (available == 0) return Decode::End;
     mp3dec_frame_info_t info;
     const int samples = mp3dec_decode_frame(&d.mp3, d.input + d.inputPos, static_cast<int>(available), d.pcm, &info);
     d.inputPos += static_cast<size_t>(info.frame_bytes);
@@ -103,10 +113,12 @@ bool decodeFrame(Decoder& d) {
       d.channels = info.channels;
       d.pcmFrames = static_cast<size_t>(samples);
       d.pcmPos = 0;
-      return true;
+      return Decode::Frame;
     }
     // No frame: either bytes were skipped (tags, damage) or more are needed.
-    if (info.frame_bytes == 0 && d.fileEnded) return false;
+    if (info.frame_bytes == 0 && d.fileEnded) return Decode::End;
+    skipped += static_cast<size_t>(info.frame_bytes);
+    if (skipped >= MAX_SKIP_BYTES) return Decode::Searching;
   }
 }
 
@@ -129,8 +141,13 @@ size_t readSamples(void*, int16_t* samples, const size_t maxSamples) {
       ++d.pcmPos;
       d.pendingCount = d.converter.push(mono, d.pending);
       d.pendingPos = 0;
-    } else if (!decodeFrame(d)) {
-      break;
+    } else {
+      const Decode result = decodeFrame(d);
+      if (result == Decode::End) break;
+      if (result == Decode::Searching) {
+        memset(samples + produced, 0, (maxSamples - produced) * sizeof(int16_t));
+        return maxSamples;
+      }
     }
   }
   return produced;
@@ -148,7 +165,7 @@ bool skipId3(HalFile& file) {
 }
 
 void endPlayback() {
-  Audio.stop();
+  Audio.stop(&outputOwner);
   decoder.reset();
   current = -1;
   playState = State::Stopped;
@@ -158,9 +175,9 @@ void endPlayback() {
 }  // namespace
 
 size_t scan() {
-  if (!names) names.reset(new (std::nothrow) char[MAX_TRACKS * MAX_NAME_BYTES]);
+  if (!names) names = makeUniqueNoThrow<char[]>(MAX_TRACKS * MAX_NAME_BYTES);
   if (!names) {
-    LOG_ERR(TAG, "No memory for the track list");
+    LOG_ERR(TAG, "No memory for the track list (%u bytes)", static_cast<unsigned>(MAX_TRACKS * MAX_NAME_BYTES));
     return 0;
   }
   // The playing track is found again by name after the list is rebuilt.
@@ -201,9 +218,10 @@ const char* trackName(const size_t index) { return index < count ? nameAt(index)
 
 bool play(const size_t index) {
   if (index >= count) return false;
-  readaloud::stop();
-  Audio.stop();
-  if (!decoder) decoder.reset(new (std::nothrow) Decoder);
+  // Our own previous track, if any, must be off the audio task before the
+  // decoder is reused.
+  Audio.stop(&outputOwner);
+  if (!decoder) decoder = makeUniqueNoThrow<Decoder>();
   if (!decoder) {
     LOG_ERR(TAG, "No memory for the decoder (%u bytes)", static_cast<unsigned>(sizeof(Decoder)));
     endPlayback();
@@ -226,7 +244,7 @@ bool play(const size_t index) {
 
   paused = false;
   audiocontrol::applySettings();
-  if (!Audio.play(readSamples, nullptr)) {
+  if (!Audio.play(readSamples, &outputOwner)) {
     LOG_ERR(TAG, "Playback did not start: %s", path);
     endPlayback();
     return false;
@@ -259,8 +277,14 @@ State state() { return playState; }
 int currentTrack() { return current; }
 
 void tick() {
-  if (playState != State::Playing || Audio.playing()) return;
-  // The track ended, or something else took the output over.
+  if (playState == State::Stopped) return;
+  if (!Audio.owns(&outputOwner)) {
+    // Read Aloud took the output, or the route changed.
+    stop();
+    return;
+  }
+  if (playState != State::Playing || Audio.playing(&outputOwner)) return;
+  // The track ended; a track that stopped on an error is not followed.
   const size_t following = static_cast<size_t>(current) + 1;
   if (!decoder || !decoder->fileEnded || following >= count || !play(following)) stop();
 }

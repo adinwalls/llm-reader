@@ -12,13 +12,16 @@
 // Output goes through HalAudio, to the speaker or a Bluetooth device. On
 // boards without audio supported() is false and every start() fails.
 
+#include <HalAudio.h>
+
 #include <cstdint>
 #include <string>
 
 namespace readaloud {
 
-// True when this build and board can play audio.
-bool supported();
+// True when this build can play audio. A constant, so code behind it is
+// dropped from builds for boards without audio.
+inline constexpr bool supported() { return HalAudio::SUPPORTED; }
 
 // True when the SD card holds prepared audio for the book.
 bool bookHasAudio(const std::string& bookPath);
@@ -35,7 +38,8 @@ void stop();
 bool playing();
 
 // True from a successful start() until stop(), including after the chapter's
-// audio has run out. False once something else has stopped the voice.
+// audio has run out. False once something else has taken the output or
+// changed where it goes.
 bool active();
 
 // Reading position (visible codepoint offset in the chapter) being spoken now.

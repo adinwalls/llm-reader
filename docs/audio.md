@@ -11,11 +11,12 @@ uses the same output. Other builds do not show these features.
 ## Music
 
 Copy MP3 files into a `/music` folder on the SD card. Up to 100 files are
-listed, in name order; subfolders and file names of 96 bytes or more are left
-out.
+listed, in name order. Subfolders, hidden files (names starting with `.`) and
+file names of 96 bytes or more are left out. With more than 100 files, which
+100 are listed is not defined.
 
 Open **Music** from the reader menu while a book is open, or from
-**Settings → General → Music**.
+**Settings → System → Music**.
 
 - **Play / Pause** starts the first track, or pauses and resumes.
 - **Next Track** skips ahead and wraps to the first track after the last.
@@ -32,23 +33,29 @@ and starting music stops Read Aloud.
 ### Sound quality
 
 The audio module is driven at 16 kHz mono, so music is reduced to that: nothing
-above 8 kHz survives and stereo is mixed down. It is speech-quality audio. The
-module documents a command for higher rates, but its behaviour is not defined
-and it is not used.
+above 8 kHz survives and stereo is mixed down. It is speech-quality audio.
+Higher rates are not supported.
 
 ## Bluetooth speakers and headphones
 
-Open **Audio Output** from the Music screen or **Settings → General**.
+Open **Audio Output** from the Music screen or **Settings → System**.
 
 1. Turn on **Send Audio to Bluetooth**.
 2. Put the speaker or headset in pairing mode and choose **Scan for Speakers
    and Headphones**. Found devices are listed below.
 3. Tap a device. The scan row shows **Connected!** when it is ready.
 
-The module remembers the device and tries to rejoin it the next time Bluetooth
-output is used. Changing the output stops whatever is playing. A Bluetooth
-link is kept until the device sleeps; with the speaker selected the module is
-powered down as soon as playback stops.
+If a scan finds nothing, the scan row shows **No speakers or headphones
+found**. Devices cannot be chosen while a scan is running.
+
+The module should remember the device and rejoin it the next time Bluetooth
+output is used. Changing the output stops music; Read Aloud starts again from
+the current page on the new output. While a device is connected the module
+stays on until the device sleeps. Otherwise it is powered down as soon as
+playback stops or this screen closes.
+
+Starting USB Drive stops all audio, because the computer takes over the SD
+card.
 
 ## Checking a new build
 
@@ -63,6 +70,15 @@ Nothing below has been confirmed on hardware. In order:
    Then play a track: sound should come from the headset and not the speaker.
 4. Sleep and wake the device, play again, and check the headset rejoins.
 5. Read Aloud with Bluetooth output selected should speak through the headset.
+6. With music playing, open **File Transfer → USB Drive**: the music should
+   stop before the computer sees the card.
+7. Select Bluetooth with no headset switched on and start Read Aloud. Expect
+   silence, pages turning every three seconds, and Read Aloud switching itself
+   off after five pages. The device must still go to sleep afterwards.
+
+The firmware sends the module's control commands itself (`lib/hal/HalAudio.cpp`),
+following the vendor firmware. They repeat the speaker-mode sequence in the
+FreeInk SDK's `MetalioAudio.h` and must follow any SDK change to it.
 
 Likely failure signs: no devices listed (the scan reply format differs from the
 vendor's notes), sound from the speaker in Bluetooth mode, stutter during page

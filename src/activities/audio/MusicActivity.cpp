@@ -59,7 +59,7 @@ void MusicActivity::activateIndex(const int index) {
       music::next();
       break;
     case ROW_VOLUME:
-      // Touch has no volume keys: each tap is one step up, wrapping to quiet.
+      // A tap steps the volume up, wrapping from 100% to 10%.
       if (SETTINGS.audioVolume >= 100) {
         SETTINGS.audioVolume = 0;
       }

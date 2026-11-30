@@ -16,6 +16,9 @@ right. The remapping preview follows this order.
 **Page turn long press** is shared by Front buttons and Side buttons. Changing it
 in either group changes the same setting.
 
+On Metalio E-Ink 4, **Short click** and **Double click** also offer
+**Read Aloud**, which starts or stops [Read Aloud](read-aloud.md) while reading.
+
 **Double click** offers the same actions as **Short click**, plus **Frontlight**
 to toggle the light on devices that have one. It is not offered where the power
 button is also Confirm. It defaults to Frontlight on X4 Pro and EEGO A4 and to

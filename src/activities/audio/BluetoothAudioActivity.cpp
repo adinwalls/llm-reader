@@ -6,8 +6,6 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "audio/AudioControl.h"
-#include "audio/MusicPlayer.h"
-#include "audio/ReadAloudPlayer.h"
 #include "components/UITheme.h"
 
 namespace fui = freeink::ui;
@@ -16,8 +14,6 @@ namespace {
 
 const char* linkText(const HalAudio::Link link) {
   switch (link) {
-    case HalAudio::Link::Scanning:
-      return tr(STR_SCANNING);
     case HalAudio::Link::Connecting:
       return tr(STR_CONNECTING);
     case HalAudio::Link::Connected:
@@ -47,7 +43,9 @@ void BluetoothAudioActivity::onExit() {
 const char* BluetoothAudioActivity::headerTitle() const { return tr(STR_AUDIO_OUTPUT); }
 
 bool BluetoothAudioActivity::handleCustomInput() {
-  if (Audio.link() != shownLink || Audio.deviceCount() != shownDevices) requestUpdate();
+  if (Audio.link() != shownLink || Audio.scanning() != shownScanning || Audio.deviceCount() != shownDevices) {
+    requestUpdate();
+  }
   return false;
 }
 
@@ -55,18 +53,18 @@ void BluetoothAudioActivity::activateIndex(const int index) {
   nav.selected = index;
   app.clearTapFlash();
   if (index == ROW_USE_BLUETOOTH) {
-    // Changing the output ends whatever is playing.
-    music::stop();
-    readaloud::stop();
+    // The route change takes the output from whatever is playing.
     audiocontrol::setBluetoothOutput(SETTINGS.audioBluetooth == 0);
+    scanned = false;
     if (SETTINGS.audioBluetooth) {
       Audio.wake();
     } else {
       audiocontrol::releaseIfIdle();
     }
   } else if (index == ROW_SCAN) {
-    if (SETTINGS.audioBluetooth) Audio.startScan();
-  } else {
+    if (SETTINGS.audioBluetooth && Audio.startScan()) scanned = true;
+  } else if (!Audio.scanning()) {
+    // During a scan the list is being rebuilt and a row may have moved.
     const size_t device = static_cast<size_t>(index - FIXED_ROWS);
     if (device < Audio.deviceCount()) Audio.connect(Audio.device(device).address);
   }
@@ -80,6 +78,7 @@ void BluetoothAudioActivity::buildScreen(UiScreen& screen) {
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 
   shownLink = Audio.link();
+  shownScanning = Audio.scanning();
   shownDevices = Audio.deviceCount();
 
   rowItems[ROW_USE_BLUETOOTH] = {};
@@ -88,7 +87,13 @@ void BluetoothAudioActivity::buildScreen(UiScreen& screen) {
 
   rowItems[ROW_SCAN] = {};
   rowItems[ROW_SCAN].label = tr(STR_AUDIO_SCAN);
-  rowItems[ROW_SCAN].value = linkText(shownLink);
+  if (shownScanning) {
+    rowItems[ROW_SCAN].value = tr(STR_SCANNING);
+  } else if (scanned && shownDevices == 0 && shownLink == HalAudio::Link::Idle) {
+    rowItems[ROW_SCAN].value = tr(STR_AUDIO_NO_DEVICES);
+  } else {
+    rowItems[ROW_SCAN].value = linkText(shownLink);
+  }
   rowItems[ROW_SCAN].enabled = SETTINGS.audioBluetooth != 0;
 
   for (size_t i = 0; i < shownDevices; ++i) {

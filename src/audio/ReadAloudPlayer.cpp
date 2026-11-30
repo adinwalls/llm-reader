@@ -1,15 +1,16 @@
 #include "ReadAloudPlayer.h"
 
-#include <HalAudio.h>
+#if FREEINK_DEVICE_METALIO_EINK4
+
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <new>
 
 #include "ReadAloudIndex.h"
 
@@ -68,8 +69,9 @@ bool loadIndex(Session& s, const std::string& path) {
             memcmp(header.magic, "RAIX", 4) == 0 && header.version == INDEX_VERSION &&
             header.sampleRate == HalAudio::SAMPLE_RATE && header.cueCount > 0 && header.cueCount <= MAX_CUES;
   if (ok) {
-    s.cues.reset(new (std::nothrow) Cue[header.cueCount]);
+    s.cues = makeUniqueNoThrow<Cue[]>(header.cueCount);
     const int bytes = static_cast<int>(header.cueCount * sizeof(Cue));
+    if (!s.cues) LOG_ERR(TAG, "No memory for the timing index (%d bytes)", bytes);
     ok = s.cues && idx.read(s.cues.get(), bytes) == bytes;
   }
   if (!ok) {
@@ -112,9 +114,9 @@ bool locateWavData(HalFile& file, size_t& dataStart, uint32_t& dataLength) {
 }
 
 // Audio task: hands the next samples of the chapter to the output. The main
-// loop only touches the session's file after Audio.stop() has returned.
-size_t readSamples(void*, int16_t* samples, const size_t maxSamples) {
-  Session& s = session();
+// loop only touches the session's file once the output is no longer ours.
+size_t readSamples(void* context, int16_t* samples, const size_t maxSamples) {
+  Session& s = *static_cast<Session*>(context);
   const uint32_t played = s.samplesPlayed.load();
   const size_t wanted = std::min<size_t>(maxSamples, s.samplesToPlay - played);
   if (wanted == 0) return 0;
@@ -127,7 +129,7 @@ size_t readSamples(void*, int16_t* samples, const size_t maxSamples) {
 }
 
 void closeSession(Session& s) {
-  if (s.active) Audio.stop();
+  Audio.stop(&s);
   if (s.file) s.file.close();
   s.cues.reset();
   s.cueCount = 0;
@@ -136,12 +138,9 @@ void closeSession(Session& s) {
 
 }  // namespace
 
-bool supported() { return HalAudio::SUPPORTED; }
-
-bool bookHasAudio(const std::string& bookPath) { return supported() && Storage.exists(audioDir(bookPath).c_str()); }
+bool bookHasAudio(const std::string& bookPath) { return Storage.exists(audioDir(bookPath).c_str()); }
 
 bool start(const std::string& bookPath, const int spineIndex, const uint32_t textOffset) {
-  if (!supported()) return false;
   Session& s = session();
   closeSession(s);
 
@@ -171,7 +170,7 @@ bool start(const std::string& bookPath, const int spineIndex, const uint32_t tex
   s.samplesPlayed.store(0);
 
   s.active = true;
-  if (!Audio.play(readSamples, nullptr)) {
+  if (!Audio.play(readSamples, &s)) {
     LOG_ERR(TAG, "Playback did not start for spine %d", spineIndex);
     closeSession(s);
     return false;
@@ -184,10 +183,13 @@ void stop() { closeSession(session()); }
 
 bool playing() {
   const Session& s = session();
-  return s.active && Audio.playing();
+  return s.active && Audio.playing(&s);
 }
 
-bool active() { return session().active; }
+bool active() {
+  const Session& s = session();
+  return s.active && Audio.owns(&s);
+}
 
 uint32_t textOffset() {
   const Session& s = session();
@@ -197,3 +199,16 @@ uint32_t textOffset() {
 }
 
 }  // namespace readaloud
+
+#else  // FREEINK_DEVICE_METALIO_EINK4
+
+namespace readaloud {
+bool bookHasAudio(const std::string&) { return false; }
+bool start(const std::string&, int, uint32_t) { return false; }
+void stop() {}
+bool playing() { return false; }
+bool active() { return false; }
+uint32_t textOffset() { return 0; }
+}  // namespace readaloud
+
+#endif  // FREEINK_DEVICE_METALIO_EINK4

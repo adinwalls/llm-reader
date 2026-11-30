@@ -43,6 +43,8 @@ struct State {
   HalAudio::Route moduleRoute = HalAudio::Route::Speaker;
   HalAudio::Link link = HalAudio::Link::Idle;
   uint32_t linkDeadline = 0;
+  bool scanning = false;
+  uint32_t scanDeadline = 0;
   btaudio::Device devices[HalAudio::MAX_DEVICES] = {};
   size_t deviceCount = 0;
   char line[96] = {};
@@ -69,6 +71,7 @@ bool applyRoute() {
   if (!sendCommand(bluetooth ? "AT+MODE=2\r\n" : "AT+MODE=1\r\n")) return false;
   state.moduleRoute = state.wantedRoute;
   state.link = HalAudio::Link::Idle;
+  state.scanning = false;
   LOG_INF(TAG, "Route: %s", bluetooth ? "bluetooth" : "speaker");
   return true;
 }
@@ -106,23 +109,38 @@ bool writeAll(i2s_chan_handle_t tx, const int32_t* slots, size_t bytes) {
   return bytes == 0;
 }
 
+// One task serves every playback and waits here between them, so its stack is
+// allocated once per module power-up instead of once per track or page.
 void playbackTask(void*) {
-  const auto tx = metalio::audioBus().tx;
   int16_t mono[CHUNK_SAMPLES];
-  int32_t slots[CHUNK_SAMPLES * 2] = {};
-  // Lead with silence so the speaker amplifier is raised on a running line.
-  bool ok = writeAll(tx, slots, sizeof(slots));
-  while (ok && !state.stopRequested) {
-    const size_t count = state.source(state.context, mono, CHUNK_SAMPLES);
-    if (count == 0 || count > CHUNK_SAMPLES) break;
-    const uint8_t volume = state.volume.load();
-    for (size_t i = 0; i < count; ++i) {
-      slots[i * 2] = slots[i * 2 + 1] = metalio::outputSample(mono[i], volume);
+  int32_t slots[CHUNK_SAMPLES * 2];
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    const auto tx = metalio::audioBus().tx;
+    // Lead with silence so the speaker amplifier is raised on a running line.
+    memset(slots, 0, sizeof(slots));
+    bool ok = writeAll(tx, slots, sizeof(slots));
+    while (ok && !state.stopRequested) {
+      const size_t count = state.source(state.context, mono, CHUNK_SAMPLES);
+      if (count == 0 || count > CHUNK_SAMPLES) break;
+      const uint8_t volume = state.volume.load();
+      for (size_t i = 0; i < count; ++i) {
+        slots[i * 2] = slots[i * 2 + 1] = metalio::outputSample(mono[i], volume);
+      }
+      ok = writeAll(tx, slots, count * 2 * sizeof(int32_t));
     }
-    ok = writeAll(tx, slots, count * 2 * sizeof(int32_t));
+    state.playing = false;
   }
-  state.playing = false;
-  vTaskDelete(nullptr);
+}
+
+// Ends the current playback, whoever started it, and waits until the task is
+// back at its wait: one source call plus one bus write at most.
+void stopPlayback() {
+  if (!state.acquired) return;
+  state.stopRequested = true;
+  while (state.playing) vTaskDelay(pdMS_TO_TICKS(1));
+  setAmplifier(false);
+  metalio::stopAudio(&state, false);
 }
 
 void handleReply(const char* line) {
@@ -136,7 +154,7 @@ void handleReply(const char* line) {
       break;
     }
     case btaudio::Reply::ScanDone:
-      if (state.link == HalAudio::Link::Scanning) state.link = HalAudio::Link::Idle;
+      state.scanning = false;
       break;
     case btaudio::Reply::Connecting:
       state.link = HalAudio::Link::Connecting;
@@ -158,22 +176,22 @@ void handleReply(const char* line) {
 }  // namespace
 
 bool HalAudio::play(const Source source, void* context) {
-  if (!source) return false;
-  stop();
-  if (!ensureAcquired() || !metalio::startAudio(&state, false)) return false;
+  if (!source || !context) return false;
+  stopPlayback();
+  if (!ensureAcquired()) return false;
+  // Core 0, away from the Arduino loop on core 1, like the SDK AudioManager.
+  if (!state.task && xTaskCreatePinnedToCore(playbackTask, "audio_out", TASK_STACK_BYTES, nullptr, TASK_PRIORITY,
+                                             &state.task, 0) != pdPASS) {
+    LOG_ERR(TAG, "Audio task did not start (%u byte stack)", static_cast<unsigned>(TASK_STACK_BYTES));
+    state.task = nullptr;
+    return false;
+  }
+  if (!metalio::startAudio(&state, false)) return false;
   state.source = source;
   state.context = context;
   state.stopRequested = false;
   state.playing = true;
-  // Core 0, away from the Arduino loop on core 1, like the SDK AudioManager.
-  if (xTaskCreatePinnedToCore(playbackTask, "audio_out", TASK_STACK_BYTES, nullptr, TASK_PRIORITY, &state.task, 0) !=
-      pdPASS) {
-    LOG_ERR(TAG, "Audio task did not start");
-    state.playing = false;
-    state.task = nullptr;
-    metalio::stopAudio(&state, false);
-    return false;
-  }
+  xTaskNotifyGive(state.task);
   if (state.moduleRoute == Route::Speaker) {
     // The task leads with 16 ms of silence; raising the amplifier on an idle
     // line pops.
@@ -183,21 +201,27 @@ bool HalAudio::play(const Source source, void* context) {
   return true;
 }
 
-void HalAudio::stop() {
-  if (!state.acquired) return;
-  state.stopRequested = true;
-  // The task ends within one source call plus one bus write.
-  while (state.playing) vTaskDelay(pdMS_TO_TICKS(1));
-  state.task = nullptr;
-  setAmplifier(false);
-  metalio::stopAudio(&state, false);
+void HalAudio::stop(const void* owner) {
+  if (state.context != owner) return;
+  stopPlayback();
+  state.context = nullptr;
 }
 
 bool HalAudio::playing() const { return state.playing; }
 
+bool HalAudio::playing(const void* owner) const { return state.playing && state.context == owner; }
+
+bool HalAudio::owns(const void* owner) const { return owner != nullptr && state.context == owner; }
+
 void HalAudio::powerDown() {
   if (!state.acquired) return;
-  stop();
+  stopPlayback();
+  state.context = nullptr;
+  if (state.task) {
+    // The task is parked at its wait and holds nothing.
+    vTaskDelete(state.task);
+    state.task = nullptr;
+  }
   // Leave the module in speaker mode so its radio is not left transmitting.
   // The selected route is kept for the next play() or wake().
   const Route selected = state.wantedRoute;
@@ -207,6 +231,7 @@ void HalAudio::powerDown() {
   metalio::releaseAudio(&state, false);
   state.acquired = false;
   state.link = Link::Idle;
+  state.scanning = false;
 }
 
 void HalAudio::setVolume(const uint8_t percent) { state.volume = percent > 100 ? 100 : percent; }
@@ -215,7 +240,9 @@ void HalAudio::setRoute(const Route route) {
   if (state.wantedRoute == route) return;
   state.wantedRoute = route;
   if (!state.acquired) return;
-  stop();
+  // Whoever was playing sees owns() turn false and decides what to do next.
+  stopPlayback();
+  state.context = nullptr;
   applyRoute();
 }
 
@@ -238,9 +265,10 @@ void HalAudio::poll() {
     state.lineLength = 0;
     handleReply(state.line);
   }
-  const bool waiting = state.link == Link::Scanning || state.link == Link::Connecting;
-  if (waiting && static_cast<int32_t>(millis() - state.linkDeadline) >= 0) {
-    state.link = state.link == Link::Scanning ? Link::Idle : Link::Failed;
+  const uint32_t now = millis();
+  if (state.scanning && static_cast<int32_t>(now - state.scanDeadline) >= 0) state.scanning = false;
+  if (state.link == Link::Connecting && static_cast<int32_t>(now - state.linkDeadline) >= 0) {
+    state.link = Link::Failed;
   }
 }
 
@@ -248,8 +276,8 @@ bool HalAudio::startScan() {
   if (state.wantedRoute != Route::Bluetooth || !ensureAcquired()) return false;
   if (!sendCommand("AT+INQUIRING\r\n")) return false;
   state.deviceCount = 0;
-  state.link = Link::Scanning;
-  state.linkDeadline = millis() + SCAN_TIMEOUT_MS;
+  state.scanning = true;
+  state.scanDeadline = millis() + SCAN_TIMEOUT_MS;
   return true;
 }
 
@@ -266,6 +294,8 @@ bool HalAudio::connect(const char* address) {
 
 HalAudio::Link HalAudio::link() const { return state.link; }
 
+bool HalAudio::scanning() const { return state.scanning; }
+
 size_t HalAudio::deviceCount() const { return state.deviceCount; }
 
 const btaudio::Device& HalAudio::device(const size_t index) const {
@@ -279,8 +309,10 @@ const btaudio::Device NO_DEVICE = {};
 }
 
 bool HalAudio::play(Source, void*) { return false; }
-void HalAudio::stop() {}
+void HalAudio::stop(const void*) {}
 bool HalAudio::playing() const { return false; }
+bool HalAudio::playing(const void*) const { return false; }
+bool HalAudio::owns(const void*) const { return false; }
 void HalAudio::powerDown() {}
 void HalAudio::setVolume(uint8_t) {}
 void HalAudio::setRoute(Route) {}
@@ -290,6 +322,7 @@ void HalAudio::poll() {}
 bool HalAudio::startScan() { return false; }
 bool HalAudio::connect(const char*) { return false; }
 HalAudio::Link HalAudio::link() const { return Link::Idle; }
+bool HalAudio::scanning() const { return false; }
 size_t HalAudio::deviceCount() const { return 0; }
 const btaudio::Device& HalAudio::device(size_t) const { return NO_DEVICE; }
 

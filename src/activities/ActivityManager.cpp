@@ -418,7 +418,8 @@ void ActivityManager::popActivity() {
 }
 
 bool ActivityManager::preventAutoSleep() const {
-  // Music plays on behind any screen and must not be cut off by the idle timer.
+  // Music plays on behind any screen. main.cpp reads this for the sleep timer,
+  // CPU power saving and the idle display, and playing music must hold all three.
   if (music::state() == music::State::Playing) return true;
   return currentActivity && currentActivity->preventAutoSleep();
 }

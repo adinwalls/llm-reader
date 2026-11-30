@@ -92,6 +92,8 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
   }
   if (readaloud::supported()) {
     items.push_back({MenuAction::READ_ALOUD, StrId::STR_READ_ALOUD});
+  }
+  if (HalAudio::SUPPORTED) {
     items.push_back({MenuAction::MUSIC, StrId::STR_MUSIC});
   }
   items.push_back({MenuAction::ROTATE_SCREEN, StrId::STR_ORIENTATION});

@@ -29,8 +29,10 @@ void setBluetoothOutput(const bool bluetooth) {
 }
 
 void releaseIfIdle() {
-  // Re-pairing takes seconds, so a Bluetooth link is kept until the device sleeps.
-  if (!Audio.playing() && Audio.route() == HalAudio::Route::Speaker) Audio.powerDown();
+  if (Audio.playing()) return;
+  // Rejoining takes seconds, so a live Bluetooth link is kept until the device sleeps.
+  if (Audio.route() == HalAudio::Route::Bluetooth && Audio.link() == HalAudio::Link::Connected) return;
+  Audio.powerDown();
 }
 
 }  // namespace audiocontrol

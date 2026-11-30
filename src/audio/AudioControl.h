@@ -18,8 +18,8 @@ void stepVolume(bool up);
 // Switches between the speaker and Bluetooth and saves the choice.
 void setBluetoothOutput(bool bluetooth);
 
-// Powers the audio module down unless a Bluetooth link should be kept for the
-// next playback. Call when playback stops for good.
+// Powers the audio module down unless something is playing or a Bluetooth
+// device is connected. Call when playback stops for good.
 void releaseIfIdle();
 
 }  // namespace audiocontrol

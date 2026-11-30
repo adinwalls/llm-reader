@@ -28,5 +28,8 @@ class BluetoothAudioActivity final : public UiListActivity {
   freeink::ui::ListItem rowItems[FIXED_ROWS + HalAudio::MAX_DEVICES]{};
   // Last state painted, so module replies repaint the list.
   HalAudio::Link shownLink = HalAudio::Link::Idle;
+  bool shownScanning = false;
   size_t shownDevices = 0;
+  // A scan was started on this visit, so an empty list means none were found.
+  bool scanned = false;
 };

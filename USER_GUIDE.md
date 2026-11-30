@@ -352,6 +352,7 @@ Side buttons, and Taps and gestures where supported by the device. See the
   - "Page Turn" - A short press in reading mode turns to the next page; a long press turns the device off
   - "Links and Footnotes" - A short press in reading mode opens link selection. If the page has only one link, it opens directly. After following a link, a short press returns to the previous location.
   - "Refresh" - A short press triggers a manual full-screen refresh, useful for clearing ghosting
+  - "Read Aloud" - Metalio E-Ink 4 only: a short press in reading mode starts or stops [Read Aloud](docs/read-aloud.md)
 - **Quick return from links**: Controls whether a short press of the power button acts as Back after following a link or footnote.
 
 #### 3.6.4 System
@@ -735,6 +736,8 @@ Available options include:
 - **View Clippings** – Open this book's saved clippings *(shown after the first clipping is saved)*.
 - **Reading Orientation** – Cycle through screen orientations without leaving the reader.
 - **Auto Turn (Pages Per Minute)** – Cycle through automatic page turn speed options for hands-free reading.
+- **Read Aloud** – Metalio E-Ink 4 only: speak the book from prepared audio and turn pages with the voice. See [Read Aloud](docs/read-aloud.md).
+- **Music** – Metalio E-Ink 4 only: play MP3 files from the SD card while reading. See [Music and Bluetooth audio](docs/audio.md).
 - **Go to %** – Jump to a specific position in the book by percentage.
 - **Take screenshot** – Save a screenshot of the current page to the `screenshots/` folder.
 - **Show page as QR** – Display a QR code encoding the current reading position.

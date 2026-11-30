@@ -1,12 +1,15 @@
 #include "UsbDriveActivity.h"
 
 #include <Arduino.h>
+#include <HalAudio.h>
 #include <HalStorage.h>
 #include <I18n.h>
 
 #include "MappedInputManager.h"
 #include "SdCardFontSystem.h"
 #include "SilentRestart.h"
+#include "audio/MusicPlayer.h"
+#include "audio/ReadAloudPlayer.h"
 #include "components/UITheme.h"
 
 namespace fui = freeink::ui;
@@ -22,6 +25,12 @@ void UsbDriveActivity::onEnter() {
 
   // Show the safety instructions before giving the raw SD card to the USB host.
   requestUpdateAndWait();
+  if (HalAudio::SUPPORTED) {
+    // The audio task reads the card; it must be off it before the host takes over.
+    music::stop();
+    readaloud::stop();
+    Audio.powerDown();
+  }
   if (!Storage.beginUsbDrive()) {
     LOG_ERR("USB", "Unable to start USB Drive");
     preparing = false;

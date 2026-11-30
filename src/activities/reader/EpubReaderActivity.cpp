@@ -58,7 +58,6 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
 #include "audio/AudioControl.h"
-#include "audio/MusicPlayer.h"
 #include "audio/ReadAloudPlayer.h"
 #include "clippings/ClippingText.h"
 #include "clippings/ClippingsManager.h"
@@ -242,8 +241,14 @@ ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& 
 
 }  // namespace
 
-EpubReaderActivity::~EpubReaderActivity() {
+void EpubReaderActivity::onExit() {
+  // Before destruction, which runs with the render lock held: stopping waits
+  // for the audio task's last storage read.
   stopReadAloud();
+  ReaderActivity::onExit();
+}
+
+EpubReaderActivity::~EpubReaderActivity() {
   ImageBlock::setExtractor(nullptr, nullptr);
   // ActivityManager destroys activities with its RenderLock already held;
   // taking another here self-deadlocks (renderingMutex is non-recursive).
@@ -909,11 +914,11 @@ void EpubReaderActivity::loop() {
       break;
   }
 
-  if (mappedInput.readAloudShortcut() && readaloud::supported()) {
+  if (readaloud::supported() && mappedInput.readAloudShortcut()) {
     toggleReadAloud();
     return;
   }
-  if (readAloudActive && tickReadAloud()) return;
+  if (readaloud::supported() && readAloudActive && tickReadAloud()) return;
 
   if (automaticPageTurnActive) {
     const bool touchStopsAutoTurn = ReaderUtils::isTouchMenuGesture(renderer, mappedInput);
@@ -1357,8 +1362,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       break;
     }
     case EpubReaderMenuActivity::MenuAction::MUSIC: {
-      startActivityForResult(std::make_unique<MusicActivity>(renderer, mappedInput),
-                             [this](const ActivityResult&) { requestUpdate(); });
+      if (HalAudio::SUPPORTED) {
+        startActivityForResult(std::make_unique<MusicActivity>(renderer, mappedInput),
+                               [this](const ActivityResult&) { requestUpdate(); });
+      }
       break;
     }
     case EpubReaderMenuActivity::MenuAction::DISPLAY_QR: {
@@ -1539,12 +1546,15 @@ void EpubReaderActivity::applyOrientation(const uint8_t orientation) {
 }
 
 void EpubReaderActivity::toggleReadAloud() {
+  if (!readaloud::supported()) return;
   if (readAloudActive) {
     stopReadAloud();
     requestUpdate();
     return;
   }
-  if (!epub || isAtEndOfBook() || !readaloud::bookHasAudio(epub->getPath())) {
+  // Nothing is left to read on the end-of-book screen.
+  if (!epub || isAtEndOfBook()) return;
+  if (!readaloud::bookHasAudio(epub->getPath())) {
     clippingMessage = StrId::STR_READ_ALOUD_NO_AUDIO;
     showClippingMessage = true;
     clippingMessageTime = millis();
@@ -1552,8 +1562,7 @@ void EpubReaderActivity::toggleReadAloud() {
     return;
   }
   automaticPageTurnActive = false;
-  // One voice at a time: Read Aloud takes the output over from music.
-  music::stop();
+  // Starting to speak takes the output over from music, which then stops.
   audiocontrol::applySettings();
   readAloudActive = true;
   readAloudSpeaking = false;
@@ -1564,16 +1573,17 @@ void EpubReaderActivity::toggleReadAloud() {
 }
 
 void EpubReaderActivity::stopReadAloud() {
-  if (!readAloudActive) return;
+  if (!readaloud::supported() || !readAloudActive) return;
   readAloudActive = false;
   readaloud::stop();
   audiocontrol::releaseIfIdle();
 }
 
 bool EpubReaderActivity::tickReadAloud() {
-  if (music::state() != music::State::Stopped) {
-    // Music was started from its own screen and now owns the output.
-    readAloudActive = false;
+  if (!readaloud::supported()) return false;
+  if (Audio.playing() && !readaloud::active()) {
+    // Music was started from its own screen and has the output now.
+    stopReadAloud();
     requestUpdate();
     return false;
   }
@@ -1620,8 +1630,8 @@ bool EpubReaderActivity::tickReadAloud() {
   }
 
   if (readAloudSpeaking && !readaloud::active()) {
-    // The voice was stopped from another screen (the output was changed):
-    // speak again from this page.
+    // The output was changed or released from another screen: speak again
+    // from this page.
     readAloudSpine = -1;
     return false;
   }
@@ -1631,10 +1641,23 @@ bool EpubReaderActivity::tickReadAloud() {
     const auto nextStart =
         lastPage ? std::nullopt : section->getVisibleTextOffsetForPage(static_cast<uint16_t>(page + 1));
     if (nextStart.has_value()) {
-      // Each page stays up long enough to be seen, even when it holds no spoken text.
-      if (readaloud::textOffset() < *nextStart || (millis() - lastPageTurnTime) < READ_ALOUD_MIN_PAGE_MS) {
+      const uint32_t spoken = readaloud::textOffset();
+      if (spoken < *nextStart) {
+        if (readaloud::playing() || section->isBuilding()) return false;
+        // The audio ended before this page did (text that was not narrated,
+        // or playback failed): carry on as for a page with no speech, so the
+        // session moves on or ends instead of holding the device awake.
+        readAloudSpeaking = false;
+        readAloudSilentSince = millis();
         return false;
       }
+      // Each page stays up long enough to be seen, even when it holds no
+      // spoken text, unless the voice is already a whole page further on.
+      const auto afterNext = page + 2 < section->pageCount
+                                 ? section->getVisibleTextOffsetForPage(static_cast<uint16_t>(page + 2))
+                                 : std::nullopt;
+      const bool farBehind = afterNext.has_value() && spoken >= *afterNext;
+      if (!farBehind && (millis() - lastPageTurnTime) < READ_ALOUD_MIN_PAGE_MS) return false;
       if (advance() && section) readAloudPage = section->currentPage;
       return true;
     }
