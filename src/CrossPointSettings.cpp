@@ -113,7 +113,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // display-index mapping and is skipped by the generic persistence loop.
   doc["longPressMenuFunction"] = longPressMenuFunction;
   doc["shortPwrBtn"] = shortPwrBtn;
-  doc["readAloudVolume"] = readAloudVolume;
+  doc["audioVolume"] = audioVolume;
+  doc["audioBluetooth"] = audioBluetooth;
   doc["doublePwrBtn"] = doublePwrBtn;
 
   // Language -- managed by LanguageSelectActivity, not in SettingsList.
@@ -272,7 +273,8 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   longPressMenuFunction = clamp(doc["longPressMenuFunction"] | (uint8_t)LP_MENU_DISABLED,
                                 (uint8_t)LONG_PRESS_MENU_FUNCTION_COUNT, (uint8_t)LP_MENU_DISABLED);
   shortPwrBtn = clamp(doc["shortPwrBtn"] | (uint8_t)IGNORE, (uint8_t)SHORT_PWRBTN_COUNT, (uint8_t)IGNORE);
-  readAloudVolume = clamp(doc["readAloudVolume"] | (uint8_t)60, (uint8_t)101, (uint8_t)60);
+  audioVolume = clamp(doc["audioVolume"] | (uint8_t)60, (uint8_t)101, (uint8_t)60);
+  audioBluetooth = clamp(doc["audioBluetooth"] | (uint8_t)0, (uint8_t)2, (uint8_t)0);
   const uint8_t legacyDoublePwrBtn = doc["doubleClickPwrLight"].isNull()         ? defaultDoublePwrBtn()
                                      : (doc["doubleClickPwrLight"] | (uint8_t)1) ? (uint8_t)PWR_FRONTLIGHT
                                                                                  : (uint8_t)IGNORE;

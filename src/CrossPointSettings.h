@@ -304,8 +304,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t textAntiAliasing = 1;
   // Short power button click behaviour
   uint8_t shortPwrBtn = IGNORE;
-  // Read-aloud speaker volume, 0-100; changed with the volume keys while speaking.
-  uint8_t readAloudVolume = 60;
+  // Audio volume, 0-100, for Read Aloud and music.
+  uint8_t audioVolume = 60;
+  // 1 sends audio to a paired Bluetooth device instead of the speaker.
+  uint8_t audioBluetooth = 0;
   // Power double click (see hasPowerDoubleClick()); Ignore disables the
   // single-click delay.
   uint8_t doublePwrBtn = defaultDoublePwrBtn();

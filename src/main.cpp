@@ -5,6 +5,7 @@
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
 #include <GfxRenderer.h>
+#include <HalAudio.h>
 #include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalFrontlight.h>
@@ -46,6 +47,8 @@
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#include "audio/AudioControl.h"
+#include "audio/MusicPlayer.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "platform/UsbSerialJtagHandoff.h"
@@ -574,6 +577,10 @@ void enterDeepSleep(bool fromTimeout = false) {
   // awake for a long time. SETTINGS.frontlightOn keeps the preference for wake.
   Frontlight.setOn(false);
 
+  // Nothing plays through sleep; the audio module is released with it.
+  music::stop();
+  Audio.powerDown();
+
   // Sleep may end in a power-off (battery death, latch); persist the clock
   // floor now so a later cold boot resumes from it.
   trustedtime::note();
@@ -775,6 +782,7 @@ void setup() {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
   SETTINGS.loadFromFile();
+  if (HalAudio::SUPPORTED) audiocontrol::applySettings();
   // Push the saved timezone's POSIX rule into the clock (migrating the legacy
   // UTC-offset setting on first boot after the update).
   timezones::applyToClock();
@@ -1170,6 +1178,11 @@ void loop() {
   // page turn instead.
   if (gpio.wasUsbStateChanged() && !activityManager.isReaderActivity()) {
     activityManager.requestUpdate();
+  }
+
+  if (HalAudio::SUPPORTED) {
+    Audio.poll();
+    music::tick();
   }
 
   const unsigned long activityStartTime = millis();

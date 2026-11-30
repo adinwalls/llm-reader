@@ -27,7 +27,6 @@
 
 #include "../../util/BookmarkFile.h"
 #include "BookFontSystem.h"
-#include "audio/ReadAloudPlayer.h"
 #include "BookmarkEntry.h"
 #include "ChapterBuildGate.h"
 #include "ClipSelectionActivity.h"
@@ -55,8 +54,12 @@
 #include "SdCardFont.h"
 #include "SdCardFontSystem.h"
 #include "SilentRestart.h"
+#include "activities/audio/MusicActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
+#include "audio/AudioControl.h"
+#include "audio/MusicPlayer.h"
+#include "audio/ReadAloudPlayer.h"
 #include "clippings/ClippingText.h"
 #include "clippings/ClippingsManager.h"
 #include "components/UITheme.h"
@@ -1353,6 +1356,11 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       toggleReadAloud();
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::MUSIC: {
+      startActivityForResult(std::make_unique<MusicActivity>(renderer, mappedInput),
+                             [this](const ActivityResult&) { requestUpdate(); });
+      break;
+    }
     case EpubReaderMenuActivity::MenuAction::DISPLAY_QR: {
       if (section && section->currentPage >= 0 && section->currentPage < section->pageCount) {
         std::string fullText = section->getTextFromSectionFile();
@@ -1544,7 +1552,9 @@ void EpubReaderActivity::toggleReadAloud() {
     return;
   }
   automaticPageTurnActive = false;
-  readaloud::setVolume(SETTINGS.readAloudVolume);
+  // One voice at a time: Read Aloud takes the output over from music.
+  music::stop();
+  audiocontrol::applySettings();
   readAloudActive = true;
   readAloudSpeaking = false;
   readAloudSpine = -1;
@@ -1556,10 +1566,17 @@ void EpubReaderActivity::toggleReadAloud() {
 void EpubReaderActivity::stopReadAloud() {
   if (!readAloudActive) return;
   readAloudActive = false;
-  readaloud::shutdown();
+  readaloud::stop();
+  audiocontrol::releaseIfIdle();
 }
 
 bool EpubReaderActivity::tickReadAloud() {
+  if (music::state() != music::State::Stopped) {
+    // Music was started from its own screen and now owns the output.
+    readAloudActive = false;
+    requestUpdate();
+    return false;
+  }
   if (!epub || isAtEndOfBook() || currentSpineIndex >= epub->getSpineItemsCount()) {
     stopReadAloud();
     requestUpdate();
@@ -1570,12 +1587,7 @@ bool EpubReaderActivity::tickReadAloud() {
   const bool volumeUp = mappedInput.wasReleased(MappedInputManager::Button::Up);
   const bool volumeDown = mappedInput.wasReleased(MappedInputManager::Button::Down);
   if (volumeUp || volumeDown) {
-    const int volume = std::clamp(static_cast<int>(SETTINGS.readAloudVolume) +
-                                      (volumeUp ? readaloud::VOLUME_STEP : -readaloud::VOLUME_STEP),
-                                  0, 100);
-    SETTINGS.readAloudVolume = static_cast<uint8_t>(volume);
-    readaloud::setVolume(SETTINGS.readAloudVolume);
-    SETTINGS.saveToFile();
+    audiocontrol::stepVolume(volumeUp);
     return true;
   }
   if (mappedInput.isPressed(MappedInputManager::Button::Up) ||
@@ -1604,6 +1616,13 @@ bool EpubReaderActivity::tickReadAloud() {
     readAloudSpeaking = offset.has_value() && readaloud::start(epub->getPath(), currentSpineIndex, *offset);
     readAloudSilentSince = millis();
     if (readAloudSpeaking) readAloudSilentPages = 0;
+    return false;
+  }
+
+  if (readAloudSpeaking && !readaloud::active()) {
+    // The voice was stopped from another screen (the output was changed):
+    // speak again from this page.
+    readAloudSpine = -1;
     return false;
   }
 

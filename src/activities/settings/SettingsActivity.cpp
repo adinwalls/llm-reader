@@ -34,6 +34,8 @@
 #include "SilentRestart.h"
 #include "StatusBarSettingsActivity.h"
 #include "TextSettingsActivity.h"
+#include "activities/audio/BluetoothAudioActivity.h"
+#include "activities/audio/MusicActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
 #include "components/UITheme.h"
@@ -209,6 +211,10 @@ void SettingsActivity::rebuildSettings() {
   if (!BoardConfig::isPicco()) {
     addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
+  }
+  if (HalAudio::SUPPORTED) {
+    addAction(SettingsSection::General, StrId::STR_MUSIC, SettingAction::Music);
+    addAction(SettingsSection::General, StrId::STR_AUDIO_OUTPUT, SettingAction::AudioOutput);
   }
   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
   rebuildRowItems();
@@ -399,6 +405,16 @@ void SettingsActivity::toggleSelectedSetting() {
         startActivityForResult(std::move(activity), [this](const ActivityResult&) { requestUpdate(); });
         return;
       }
+      case SettingAction::Music:
+        if (HalAudio::SUPPORTED) {
+          startActivityForResult(std::make_unique<MusicActivity>(renderer, mappedInput), resultHandler);
+        }
+        break;
+      case SettingAction::AudioOutput:
+        if (HalAudio::SUPPORTED) {
+          startActivityForResult(std::make_unique<BluetoothAudioActivity>(renderer, mappedInput), resultHandler);
+        }
+        break;
       case SettingAction::RemapFrontButtons:
         startActivityForResult(std::make_unique<ButtonRemapActivity>(renderer, mappedInput), resultHandler);
         break;

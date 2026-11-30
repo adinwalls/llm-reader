@@ -54,10 +54,14 @@ codepoints of character data inside `<body>`, excluding `head`, `style`,
   (**Short click** or **Double click**).
 - **Volume:** the volume keys change the volume while the voice is speaking.
   They turn pages again once it stops.
+- **Headphones:** the voice follows the output chosen under
+  **Settings → General → Audio Output**; see [Music and Bluetooth audio](audio.md).
 - **Following along:** the page turns when the voice reaches the next page.
   Turning a page yourself moves the voice to the page you turned to.
 - The status bar shows **Reading aloud** while it is on, and the device does not
   auto-sleep.
+
+Starting Read Aloud stops music, and starting music stops Read Aloud.
 
 Reading starts at the sentence that begins the current page, or the sentence
 running onto it. It stops at the end of the book, when the device sleeps, or

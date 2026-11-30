@@ -1,8 +1,6 @@
 #include "ReadAloudPlayer.h"
 
-#if CROSSPOINT_READ_ALOUD
-
-#include <AudioManager.h>
+#include <HalAudio.h>
 #include <HalStorage.h>
 #include <Logging.h>
 
@@ -21,43 +19,27 @@ namespace {
 
 constexpr const char* TAG = "ALOUD";
 constexpr const char* AUDIO_ROOT = "/readaloud/";
-constexpr size_t WAV_HEADER_BYTES = 44;
 constexpr uint32_t BYTES_PER_SAMPLE = 2;  // mono, 16-bit
 // 16384 sentences is far beyond any single chapter; the cap bounds the allocation.
 constexpr uint32_t MAX_CUES = 16384;
 
 struct Session {
-  AudioManager audio;
   HalFile file;
+  // One allocation per chapter, 8 bytes per sentence, freed when it closes.
   std::unique_ptr<Cue[]> cues;
   uint32_t cueCount = 0;
   uint32_t totalSamples = 0;
   uint32_t totalTextLength = 0;
-  // The driver is handed a WAV that begins at the chosen sentence: this header,
-  // followed by the file's PCM data from dataBase onwards.
-  uint8_t header[WAV_HEADER_BYTES] = {};
-  size_t dataBase = 0;
-  uint32_t dataBytes = 0;
   uint32_t startSample = 0;
-  size_t virtualPos = 0;
-  std::atomic<uint32_t> bytesPlayed{0};
+  uint32_t samplesToPlay = 0;
+  // Written by the audio task, read by the main loop.
+  std::atomic<uint32_t> samplesPlayed{0};
   bool active = false;
-  uint8_t volume = DEFAULT_VOLUME;
 };
 
 Session& session() {
   static Session instance;
   return instance;
-}
-
-void putLE16(uint8_t* p, const uint16_t v) {
-  p[0] = static_cast<uint8_t>(v);
-  p[1] = static_cast<uint8_t>(v >> 8);
-}
-
-void putLE32(uint8_t* p, const uint32_t v) {
-  putLE16(p, static_cast<uint16_t>(v));
-  putLE16(p + 2, static_cast<uint16_t>(v >> 16));
 }
 
 uint32_t getLE32(const uint8_t* p) {
@@ -84,13 +66,12 @@ bool loadIndex(Session& s, const std::string& path) {
   IndexHeader header;
   bool ok = idx.read(&header, sizeof(header)) == static_cast<int>(sizeof(header)) &&
             memcmp(header.magic, "RAIX", 4) == 0 && header.version == INDEX_VERSION &&
-            header.sampleRate == SAMPLE_RATE && header.cueCount > 0 && header.cueCount <= MAX_CUES;
+            header.sampleRate == HalAudio::SAMPLE_RATE && header.cueCount > 0 && header.cueCount <= MAX_CUES;
   if (ok) {
     s.cues.reset(new (std::nothrow) Cue[header.cueCount]);
     const int bytes = static_cast<int>(header.cueCount * sizeof(Cue));
     ok = s.cues && idx.read(s.cues.get(), bytes) == bytes;
   }
-  idx.close();
   if (!ok) {
     LOG_ERR(TAG, "Unusable index: %s", path.c_str());
     s.cues.reset();
@@ -102,7 +83,8 @@ bool loadIndex(Session& s, const std::string& path) {
   return true;
 }
 
-// Finds the PCM data in the chapter WAV and checks it is 16 kHz mono 16-bit.
+// Finds the PCM data in the chapter WAV and checks it is mono 16-bit at the
+// output rate.
 bool locateWavData(HalFile& file, size_t& dataStart, uint32_t& dataLength) {
   uint8_t riff[12];
   if (!file.seek(0) || file.read(riff, sizeof(riff)) != static_cast<int>(sizeof(riff))) return false;
@@ -117,7 +99,7 @@ bool locateWavData(HalFile& file, size_t& dataStart, uint32_t& dataLength) {
     if (memcmp(chunk, "fmt ", 4) == 0) {
       uint8_t fmt[16];
       if (size < sizeof(fmt) || file.read(fmt, sizeof(fmt)) != static_cast<int>(sizeof(fmt))) return false;
-      formatOk = getLE16(fmt) == 1 && getLE16(fmt + 2) == 1 && getLE32(fmt + 4) == SAMPLE_RATE &&
+      formatOk = getLE16(fmt) == 1 && getLE16(fmt + 2) == 1 && getLE32(fmt + 4) == HalAudio::SAMPLE_RATE &&
                  getLE16(fmt + 14) == 16;
     } else if (memcmp(chunk, "data", 4) == 0) {
       dataStart = pos;
@@ -129,52 +111,23 @@ bool locateWavData(HalFile& file, size_t& dataStart, uint32_t& dataLength) {
   return false;
 }
 
-void buildHeader(uint8_t* h, const uint32_t dataBytes) {
-  memcpy(h, "RIFF", 4);
-  putLE32(h + 4, 36 + dataBytes);
-  memcpy(h + 8, "WAVEfmt ", 8);
-  putLE32(h + 16, 16);
-  putLE16(h + 20, 1);  // PCM
-  putLE16(h + 22, 1);  // mono
-  putLE32(h + 24, SAMPLE_RATE);
-  putLE32(h + 28, SAMPLE_RATE * BYTES_PER_SAMPLE);
-  putLE16(h + 32, BYTES_PER_SAMPLE);
-  putLE16(h + 34, 16);
-  memcpy(h + 36, "data", 4);
-  putLE32(h + 40, dataBytes);
-}
-
-// Driver callbacks. They run on the audio task while playback is active; the
-// control functions below only touch the session after audio.stop() returned.
-bool sourceSeek(const size_t pos) {
+// Audio task: hands the next samples of the chapter to the output. The main
+// loop only touches the session's file after Audio.stop() has returned.
+size_t readSamples(void*, int16_t* samples, const size_t maxSamples) {
   Session& s = session();
-  if (pos > WAV_HEADER_BYTES + s.dataBytes) return false;
-  s.virtualPos = pos;
-  if (pos < WAV_HEADER_BYTES) return true;
-  return s.file.seek(s.dataBase + (pos - WAV_HEADER_BYTES));
-}
-
-int sourceRead(uint8_t* dst, const size_t len) {
-  Session& s = session();
-  if (s.virtualPos < WAV_HEADER_BYTES) {
-    const size_t n = std::min(len, WAV_HEADER_BYTES - s.virtualPos);
-    memcpy(dst, s.header + s.virtualPos, n);
-    s.virtualPos += n;
-    if (s.virtualPos == WAV_HEADER_BYTES && !s.file.seek(s.dataBase)) return -1;
-    return static_cast<int>(n);
-  }
-  const size_t consumed = s.virtualPos - WAV_HEADER_BYTES;
-  const size_t n = std::min(len, static_cast<size_t>(s.dataBytes) - consumed);
-  if (n == 0) return 0;
-  const int got = s.file.read(dst, n);
-  if (got <= 0) return got;
-  s.virtualPos += static_cast<size_t>(got);
-  s.bytesPlayed.store(static_cast<uint32_t>(s.virtualPos - WAV_HEADER_BYTES));
-  return got;
+  const uint32_t played = s.samplesPlayed.load();
+  const size_t wanted = std::min<size_t>(maxSamples, s.samplesToPlay - played);
+  if (wanted == 0) return 0;
+  // ESP32 is little-endian, as the file's samples are.
+  const int bytes = s.file.read(samples, wanted * BYTES_PER_SAMPLE);
+  if (bytes <= 0) return 0;
+  const size_t count = static_cast<size_t>(bytes) / BYTES_PER_SAMPLE;
+  s.samplesPlayed.store(played + static_cast<uint32_t>(count));
+  return count;
 }
 
 void closeSession(Session& s) {
-  s.audio.stop();
+  if (s.active) Audio.stop();
   if (s.file) s.file.close();
   s.cues.reset();
   s.cueCount = 0;
@@ -183,18 +136,18 @@ void closeSession(Session& s) {
 
 }  // namespace
 
-bool supported() { return session().audio.present(); }
+bool supported() { return HalAudio::SUPPORTED; }
 
 bool bookHasAudio(const std::string& bookPath) { return supported() && Storage.exists(audioDir(bookPath).c_str()); }
 
 bool start(const std::string& bookPath, const int spineIndex, const uint32_t textOffset) {
-  Session& s = session();
   if (!supported()) return false;
+  Session& s = session();
   closeSession(s);
 
   if (!loadIndex(s, chapterPath(bookPath, spineIndex, "idx"))) return false;
   const size_t cue = startCueFor(s.cues.get(), s.cueCount, textOffset, s.totalTextLength);
-  if (cue >= s.cueCount || s.cues[cue].sample >= s.totalSamples) {
+  if (cue >= s.cueCount) {
     closeSession(s);
     return false;
   }
@@ -207,69 +160,40 @@ bool start(const std::string& bookPath, const int spineIndex, const uint32_t tex
     closeSession(s);
     return false;
   }
-  const uint32_t wavSamples = wavBytes / BYTES_PER_SAMPLE;
-  s.totalSamples = std::min(s.totalSamples, wavSamples);
+  s.totalSamples = std::min(s.totalSamples, wavBytes / BYTES_PER_SAMPLE);
   s.startSample = s.cues[cue].sample;
-  if (s.startSample >= s.totalSamples) {
+  if (s.startSample >= s.totalSamples ||
+      !s.file.seek(wavData + static_cast<size_t>(s.startSample) * BYTES_PER_SAMPLE)) {
     closeSession(s);
     return false;
   }
-  s.dataBase = wavData + static_cast<size_t>(s.startSample) * BYTES_PER_SAMPLE;
-  s.dataBytes = (s.totalSamples - s.startSample) * BYTES_PER_SAMPLE;
-  buildHeader(s.header, s.dataBytes);
-  s.virtualPos = 0;
-  s.bytesPlayed.store(0);
+  s.samplesToPlay = s.totalSamples - s.startSample;
+  s.samplesPlayed.store(0);
 
-  s.audio.setVolume(s.volume);
-  if (!s.audio.play({sourceRead, sourceSeek}, false)) {
+  s.active = true;
+  if (!Audio.play(readSamples, nullptr)) {
     LOG_ERR(TAG, "Playback did not start for spine %d", spineIndex);
     closeSession(s);
     return false;
   }
-  s.active = true;
   LOG_INF(TAG, "Speaking spine %d from sample %u", spineIndex, static_cast<unsigned>(s.startSample));
   return true;
 }
 
 void stop() { closeSession(session()); }
 
-void shutdown() {
-  Session& s = session();
-  closeSession(s);
-  s.audio.powerDown();
+bool playing() {
+  const Session& s = session();
+  return s.active && Audio.playing();
 }
 
-bool playing() {
-  Session& s = session();
-  return s.active && s.audio.isPlaying();
-}
+bool active() { return session().active; }
 
 uint32_t textOffset() {
-  Session& s = session();
+  const Session& s = session();
   if (!s.active || !s.cues) return 0;
-  const uint32_t sample = s.startSample + s.bytesPlayed.load() / BYTES_PER_SAMPLE;
-  return textOffsetForSample(s.cues.get(), s.cueCount, sample, s.totalSamples, s.totalTextLength);
-}
-
-void setVolume(const uint8_t percent) {
-  Session& s = session();
-  s.volume = percent > 100 ? 100 : percent;
-  s.audio.setVolume(s.volume);
+  return textOffsetForSample(s.cues.get(), s.cueCount, s.startSample + s.samplesPlayed.load(), s.totalSamples,
+                             s.totalTextLength);
 }
 
 }  // namespace readaloud
-
-#else  // CROSSPOINT_READ_ALOUD
-
-namespace readaloud {
-bool supported() { return false; }
-bool bookHasAudio(const std::string&) { return false; }
-bool start(const std::string&, int, uint32_t) { return false; }
-void stop() {}
-void shutdown() {}
-bool playing() { return false; }
-uint32_t textOffset() { return 0; }
-void setVolume(uint8_t) {}
-}  // namespace readaloud
-
-#endif  // CROSSPOINT_READ_ALOUD

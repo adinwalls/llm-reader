@@ -9,16 +9,13 @@
 //       0007.wav   chapter audio for spine item 7: 16 kHz, mono, 16-bit PCM
 //       0007.idx   timing index (see ReadAloudIndex.h)
 //
-// Builds without CROSSPOINT_READ_ALOUD compile the stub bodies, so callers need
-// no conditionals: supported() is false and every start() fails.
+// Output goes through HalAudio, to the speaker or a Bluetooth device. On
+// boards without audio supported() is false and every start() fails.
 
 #include <cstdint>
 #include <string>
 
 namespace readaloud {
-
-inline constexpr uint8_t DEFAULT_VOLUME = 60;
-inline constexpr uint8_t VOLUME_STEP = 10;
 
 // True when this build and board can play audio.
 bool supported();
@@ -31,19 +28,17 @@ bool bookHasAudio(const std::string& bookPath);
 // that position, or playback could not start.
 bool start(const std::string& bookPath, int spineIndex, uint32_t textOffset);
 
-// Stops playback but keeps the audio hardware ready for the next start().
+// Stops playback. The audio hardware stays up; see HalAudio::powerDown().
 void stop();
-
-// Stops playback and powers the audio hardware down.
-void shutdown();
 
 // True while audio is being produced.
 bool playing();
 
+// True from a successful start() until stop(), including after the chapter's
+// audio has run out. False once something else has stopped the voice.
+bool active();
+
 // Reading position (visible codepoint offset in the chapter) being spoken now.
 uint32_t textOffset();
-
-// Output volume, 0-100.
-void setVolume(uint8_t percent);
 
 }  // namespace readaloud
